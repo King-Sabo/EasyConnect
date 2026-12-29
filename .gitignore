@@ -1,0 +1,16 @@
+# CMake build trees
+/build/
+
+# MSBuild per-platform output (OutDir = $(SolutionDir)$(Platform)\$(Configuration)\)
+/x64/
+/Win32/
+
+# Visual Studio / MSBuild scratch
+.vs/
+*.user
+*.aps
+*.VC.db
+ci-logs/
+
+# Wintun DLL staged next to the exe for l3 mode (not source)
+wintun.dll

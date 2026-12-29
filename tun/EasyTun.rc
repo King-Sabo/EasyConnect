@@ -1,0 +1,7 @@
+#include <windows.h>
+#include "../common/version.h"
+
+#define EC_FILENAME "EasyTun.exe"
+#define EC_DESC     "EasyConnect - TCP and layer-3 forwarder over the PL27A1 USB cable"
+
+#include "../common/versioninfo.rc.inc"

@@ -1,119 +1,167 @@
 # EasyConnect Suite
 
-Two tools for talking to a machine over a StarTech USB3LINK (Prolific PL27A1)
-host-to-host USB3 cable — useful when the target system has no usable network
-address, e.g. a box whose always-on VPN captures all routing.
+[![build](https://github.com/King-Sabo/EasyConnect/actions/workflows/build.yml/badge.svg)](https://github.com/King-Sabo/EasyConnect/actions/workflows/build.yml)
 
-- **EasyShell** (`EasyServer` / `EasyClient`) — interactive `cmd`/`powershell`
-  console over the cable.
-- **EasyTun** — multi-stream TCP forwarder over the cable; run the real client
-  (RDP/VNC/SSH) against `localhost`. Loopback isn't routed through the VPN, so it
-  sidesteps the full-tunnel problem.
+Two tools for talking to a machine over a StarTech USB3LINK (Prolific PL27A1) host-to-host USB3 cable — useful when the target system has no usable network address, e.g. a box whose always-on VPN captures all routing. Either end can be **Windows or Linux**, in any combination.
 
-All three share one static lib, **EasyCommon** (WinUSB device layer + framing).
+- **EasyShell** (`EasyServer` / `EasyClient`) — interactive console over the cable: `cmd`/`powershell` on Windows, your login shell on Linux.
+- **EasyTun** — multi-stream TCP forwarder and layer-3 tunnel over the cable; run the real client (RDP/VNC/SSH) against `localhost`. Loopback isn't routed through the VPN, so it sidesteps the full-tunnel problem.
+
+On Linux the programs are called `easyserver`, `easyclient` and `easytun`. The wire format is documented in [protocol.md](protocol.md).
 
 ## Build
-VS2022, open `EasyConnect.sln`, build `Debug|x64` or `Release|x64`.
-Toolset v143, static runtime (/MT, /MTd). Outputs in `x64\<cfg>\`:
-`EasyServer.exe`, `EasyClient.exe`, `EasyTun.exe`.
+### Windows
+VS2022, open `EasyConnect.sln`, build `Debug` or `Release` for `x64` or `Win32` (32-bit). Toolset v143, static runtime (/MT, /MTd). Outputs land in `<platform>\<cfg>\` (e.g. `x64\Release\`, `Win32\Release\`): `EasyServer.exe`, `EasyClient.exe`, `EasyTun.exe`.
 
-## Driver (applies to all)
-The cable's **data interface** must be bound to **WinUSB** on both ends. These
-cables are **composite**: the StarTech/Prolific PL27A1 exposes `MI_00` ("USB-To-USB
-Cable Bridge", the data link) plus `MI_01` ("USB Mass Storage Device", a virtual CD
-for drivers). WinUSB must go on `MI_00` — not the CD and not the composite parent.
-Binding the parent is what yields `WinUsb_Initialize … ERROR_NOT_ENOUGH_MEMORY (0x8)`.
+Or build with CMake (same toolset and static runtime), outputs under `build\<arch>\<cfg>\`:
+```
+cmake --preset vs2022-x64          # or vs2022-x86
+cmake --build --preset x64-release # or x86-release, x64-debug, x86-debug
+```
 
-Use the built-in **Self-install** below; it targets `MI_00` automatically. The tools
-then discover the WinUSB interface by walking the device tree and reading the
-interface's `DeviceInterfaceGUIDs` from its **hardware key** (Device Parameters), so
-`EasyServer --list` / `EasyTun list` will show it once bound.
+### Linux
+Needs CMake 3.21+, a C++17 compiler, pkg-config and libusb 1.0 (Debian/Ubuntu: `libusb-1.0-0-dev`, Gentoo: `dev-libs/libusb`). Outputs land in `build/linux-x64/`:
+```
+cmake --preset linux-x64
+cmake --build --preset linux-x64 --parallel
+ctest --preset linux-x64           # needs Python 3, no cable; as root it also tests l3
+sudo cmake --install build/linux-x64
+```
+For a 32-bit build use the preset `linux-x86`. It needs a multilib compiler and 32-bit libusb; `cmake/linux-x86.cmake` lists the packages. At run time the programs need only glibc and libusb, since libstdc++ is linked statically (`-DEASYCONNECT_STATIC_RUNTIME=OFF` turns that off).
 
-Common device options (all exes): `--vid HHHH --pid HHHH --path <devicepath>`.
-Default match: VID 067B, PID 27A7 then 27A1.
+### CI
+`.github/workflows/build.yml` runs on each push / PR: the solution for every platform × configuration, CMake for Windows x64/x86, and CMake plus tests for Linux x64/x86. GitHub gives every job its own machine, so Windows and Linux builds run side by side in one workflow.
 
-> Only one process may hold the interface at a time. A file manager or transfer app
-> with an open data connection to the cable (e.g. Total Commander's USB link,
-> PCLinq/WET) will cause `CreateFile: Access is denied (0x5)` — close it first.
+To publish a release, set the version in `common/version.h`, commit, and push a matching tag. CI then builds everything and attaches the binaries to a GitHub release:
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
 
-### Self-install (bind WinUSB from EasyConnect)
-Any exe accepts `install` / `uninstall` (EasyTun as a sub-command; EasyServer and
-EasyClient as `--install` / `--uninstall`), with optional `--mi N` to force a
-composite interface:
+The version is defined once in `common/version.h` and stamped into each exe's `VERSIONINFO` resource (via `common/versioninfo.rc.inc`), so Explorer's Properties → Details shows a consistent version across all three binaries.
+
+## Linux
+### Setup
+There is no driver to install; the tools talk to the cable through libusb. The kernel's own `plusb` driver normally claims the cable as a network interface. The tools detach it while they run and give it back on exit.
+
+**Permissions.** Opening the cable needs root or the udev rule `linux/70-easyconnect.rules`, which `cmake --install` puts in place. It gives access to the user logged in at the machine; for headless use add a `GROUP`/`MODE` as described in the file. Then run `sudo udevadm control --reload` and replug the cable.
+
+**Choosing a cable.** `easytun list` shows the cables with their bus position, e.g. `3-1.2`. Pass that as `--path` if there is more than one.
+
+### Shell server
+`easyserver` gives each client your login shell (`$SHELL`, otherwise the one from `/etc/passwd`); `--shell <command>` runs something else. The shell has the rights of whoever started `easyserver`, and the cable asks for no password: if you start it as root, whoever sits at the other end is root. Use `sudo easyserver --shell /bin/login` to require a login.
+
+### Layer-3 tunnel
+`l3` mode (see [Full tunnel](#full-tunnel-layer-3--all-traffic-to-an-ip)) needs no extra software on Linux. It uses the kernel's own `/dev/net/tun`; Wintun is only needed on a Windows end. Requirements are root (or `CAP_NET_ADMIN` plus access to the cable) and the `tun` driver (`CONFIG_TUN`). If `/dev/net/tun` is missing, try `sudo modprobe tun`.
+
+```
+sudo easytun l3 server                              # target, 10.77.0.2
+sudo easytun l3 client --route 192.168.1.50/32      # workstation, 10.77.0.1
+```
+
+`easytun` creates the interface (`easytun0`) and sets its address, MTU and routes. All of that disappears when it exits. The target is then reachable at `10.77.0.2`, e.g. `ssh user@10.77.0.2`. `--route` is only needed for other addresses, and works as is if they belong to the target itself.
+
+**Reaching other machines behind a Linux target.** Turn on forwarding and NAT on the target, and route the network into the tunnel on the workstation:
+```
+# target
+sudo sysctl -w net.ipv4.ip_forward=1
+sudo iptables -t nat -A POSTROUTING -s 10.77.0.0/24 ! -o easytun0 -j MASQUERADE
+# workstation
+sudo easytun l3 client --route 192.168.1.0/24
+```
+Both target settings are lost on reboot unless you make them permanent.
+
+**Firewall.** The target must accept traffic arriving on `easytun0`; a strict ruleset or a VPN kill switch may drop it. `l3` has no allow list like `easytun server --allow`: the other end can reach every service that listens on `10.77.0.2` or on all interfaces. Use the firewall to limit that.
+
+### Running the tunnel permanently
+`cmake --install` also installs a systemd unit that runs `easytun server --allow 127.0.0.1:22`. Adjust it with `sudo systemctl edit --full easytun`, e.g. to `easytun l3 server`, then run `sudo systemctl enable --now easytun`.
+
+## Windows driver
+On Windows, the cable's **data interface** must be bound to **WinUSB**. These cables are **composite**: the StarTech/Prolific PL27A1 exposes `MI_00` ("USB-To-USB Cable Bridge", the data link) plus `MI_01` ("USB Mass Storage Device", a virtual CD for drivers). WinUSB must go on `MI_00` — not the CD and not the composite parent. Binding the parent is what yields `WinUsb_Initialize … ERROR_NOT_ENOUGH_MEMORY (0x8)`.
+
+The tools discover the WinUSB interface by walking the device tree and reading its `DeviceInterfaceGUIDs` from the **hardware key** (Device Parameters), so they open **whatever** driver is bound to `MI_00` — Microsoft's `transfercable.inf` (what Total Commander uses; supplied inbox on recent Windows 11 or via Windows Update) just as happily as EasyConnect's own.
+
+So in most cases you do **not** need to install anything: if `MI_00` is already WinUSB-bound, `EasyServer --list` / `EasyTun list` will show the interface and the tools just work. Use the **Self-install** below only when `MI_00` has no WinUSB driver at all (see *Total Commander coexistence* for why that's the normal, TC-friendly choice).
+
+Common device options (all exes): `--vid HHHH --pid HHHH --path <devicepath>`. Default match: VID 067B, PID 27A7 then 27A1.
+
+> Only one process may hold the interface at a time. A file manager or transfer app with an open data connection to the cable (e.g. Total Commander's USB link, PCLinq/WET) will cause `CreateFile: Access is denied (0x5)` — close it first.
+
+### Total Commander coexistence (the recommended setup)
+EasyConnect and Total Commander drive the **same** `MI_00` WinUSB interface — not simultaneously (close the other first, per the note above), but they share it with no conflict and no special configuration. Whether they coexist depends only on which driver is bound to `MI_00`, never on the order you install the two apps.
+
+**Recommended — and the path that needs no driver install at all:**
+1. Install Total Commander and open its USB-cable connection once. Windows binds Microsoft's `transfercable.inf` (WinUSB) to `MI_00` for it.
+2. That's it. EasyConnect now rides on that same interface — `EasyTun list` / `EasyServer --list` shows the cable and every tool just works. **Do not run `install`.**
+
+Order is not actually load-bearing (installing the EasyConnect exes binds no driver of its own), but doing Total Commander first guarantees `transfercable.inf` is already in place, so you never have a reason to install anything.
+
+**If Total Commander's USB connection stops working** after you have used EasyConnect, the likely cause is that `install` was run at some point and pinned EasyConnect's own driver — a *different* interface GUID — onto `MI_00`, where it sticks. Undo it and replug:
+```
+EasyTun uninstall          (or:  EasyServer --uninstall)
+```
+That removes the EasyConnect driver package and its self-signed cert; after a replug Windows restores `transfercable.inf`, which Total Commander needs.
+
+**When would you ever run `install`?** Only on a machine where `transfercable.inf` is genuinely unavailable — an offline box with no inbox transfer-cable driver and no Windows Update — so `MI_00` has no WinUSB driver at all and `list` shows nothing. That single case is what the Self-install below exists for.
+
+Check what is bound (either end); `Service = WINUSB` with an `oemNN.inf` resolving to `transfercable.inf` is the ready-to-go state:
+```powershell
+Get-PnpDevice -PresentOnly | ? InstanceId -match 'VID_067B&PID_27A1&MI_00' |
+  Get-PnpDeviceProperty DEVPKEY_Device_Service, DEVPKEY_Device_DriverInfPath | ft -Auto
+```
+
+### Self-install (fallback — rarely needed)
+Needed only in the offline-machine case above, where `MI_00` has no WinUSB driver; if Total Commander or Windows Update has supplied `transfercable.inf`, skip this entirely (see the recommended setup above). Any exe accepts `install` / `uninstall` (EasyTun as a sub-command; EasyServer and EasyClient as `--install` / `--uninstall`), with optional `--mi N` to force a composite interface:
 ```
 EasyTun install              # auto-pick (skips the mass-storage interface)
 EasyTun install --mi 0       # force MI_00 explicitly
 EasyTun uninstall
 ```
-Run it on **both ends**. It self-elevates (UAC), then, with no external deps:
-1. finds the cable's data interface and its hardware ID (prefers vendor-class, then
-   any non-storage interface; mass-storage only as a last resort),
-2. writes a WinUSB INF for that hardware ID with a fresh `DeviceInterfaceGUID` and a
-   permissive device security descriptor (see Security),
+Run it on every Windows end that needs it. It self-elevates (UAC), then, with no external deps:
+1. finds the cable's data interface and its hardware ID (prefers vendor-class, then any non-storage interface; mass-storage only as a last resort),
+2. writes a WinUSB INF for that hardware ID with a fresh `DeviceInterfaceGUID` and a permissive device security descriptor (see Security),
 3. builds a SHA-256 catalog over the INF with the in-box `New-FileCatalog` cmdlet,
-4. generates a self-signed code-signing cert, trusts it machine-wide (LocalMachine
-   `Root` + `TrustedPublisher`) and places it in `LocalMachine\My` to sign with,
+4. generates a self-signed code-signing cert, trusts it machine-wide (LocalMachine `Root` + `TrustedPublisher`) and places it in `LocalMachine\My` to sign with,
 5. signs the catalog with `Set-AuthenticodeSignature` (SHA-256),
 6. binds the package with `pnputil /add-driver … /install`.
 
-pnputil may report a reboot is recommended (`3010`) because it replaces the driver
-on a live device — **replug the cable** (or reboot) so the new `DeviceInterfaceGUID`
-and security descriptor take effect, then `--list` will show the interface.
+pnputil may report a reboot is recommended (`3010`) because it replaces the driver on a live device — **replug the cable** (or reboot) so the new `DeviceInterfaceGUID` and security descriptor take effect, then `--list` will show the interface.
 
-`uninstall` removes the driver package (matches `oemN.inf` by our INF name,
-locale-proof) **and** deletes the self-signed cert from the three stores and its key
-container. Needs Windows 10 1809+. Implementation: `common/driver.cpp`.
+`uninstall` removes the driver package (matches `oemN.inf` by our INF name, locale-proof) **and** deletes the self-signed cert from the three stores and its key container. Needs Windows 10 1809+. Implementation: `common/driver.cpp`.
 
 ### Security considerations
-This is a personal-lab mechanism; the trade-offs are deliberate but worth knowing,
-especially on a managed/hardened machine:
+This is a personal-lab mechanism; the trade-offs are deliberate but worth knowing, especially on a managed/hardened machine:
 
-- **A self-signed cert is added to LocalMachine `Root` and `TrustedPublisher`.**
-  While present, anything signed by it is trusted machine-wide (code and drivers),
-  so it widens the machine's trust surface. The signing key is created **2048-bit,
-  non-exportable** in a machine key container, which limits key theft, but the trust
-  anchor itself is the risk. `uninstall` removes both the cert and the key container
-  — run it when you're done, or manage the cert via `certlm.msc`.
-- **The device gets a permissive security descriptor** (`D:P(A;;GA;;;SY)(A;;GA;;;BA)
-  (A;;GA;;;WD)`) so any user — not just admins — can open the cable without
-  elevation. That means any local user can use the link; tighten the DACL in the INF
-  (drop `WD`, keep `BA`/`SY`, or use `IU` for interactive users) if that matters.
-- **The link itself has no authentication or encryption** (shell and tunnel alike).
-  It's a physical point-to-point cable; treat anything on it as plaintext, and add a
-  shared-secret check in the `Hello` exchange if either endpoint isn't trusted.
-- **`install` requires admin**; it modifies the driver store and machine cert stores.
-  On a box with WDAC / Smart App Control / an enterprise driver-signing policy, a
-  self-signed package may be refused outright — there you'd need a properly issued
-  code-signing cert instead.
+- **A self-signed cert is added to LocalMachine `Root` and `TrustedPublisher`.** While present, anything signed by it is trusted machine-wide (code and drivers), so it widens the machine's trust surface. The signing key is created **2048-bit, non-exportable** in a machine key container, which limits key theft, but the trust anchor itself is the risk. `uninstall` removes both the cert and the key container — run it when you're done, or manage the cert via `certlm.msc`.
+- **The device gets a permissive security descriptor** (`D:P(A;;GA;;;SY)(A;;GA;;;BA) (A;;GA;;;WD)`) so any user — not just admins — can open the cable without elevation. That means any local user can use the link; tighten the DACL in the INF (drop `WD`, keep `BA`/`SY`, or use `IU` for interactive users) if that matters.
+- **The link itself has no authentication or encryption** (shell and tunnel alike). It's a physical point-to-point cable; treat anything on it as plaintext, and add a shared-secret check in the `Hello` exchange if either endpoint isn't trusted.
+- **`install` requires admin**; it modifies the driver store and machine cert stores. On a box with WDAC / Smart App Control / an enterprise driver-signing policy, a self-signed package may be refused outright — there you'd need a properly issued code-signing cert instead.
 
 ---
 
 ## EasyShell — remote console
 Target machine (runs the shell):
 ```
-EasyServer --shell powershell        # or: --shell cmd   [--cols N --rows N]
+EasyServer --shell powershell        # Windows; or: --shell cmd   [--cols N --rows N]
+easyserver                           # Linux: your login shell; or: --shell <command>
 ```
 Terminal machine:
 ```
 EasyClient                           # Ctrl-] to quit
 ```
-The server runs the shell under a **pseudoconsole (ConPTY)**, so cmd/PowerShell
-emit full VT — colours, cursor control and the OSC window-title ("caption"). The
-client switches its console into a VT terminal (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`
-for output, `ENABLE_VIRTUAL_TERMINAL_INPUT` + raw input) and renders them; arrow/
-function keys and Ctrl-C pass through to the remote shell, so **Ctrl-]** is the
-local quit. ConPTY requires **Windows 10 1809+**. Server extra flags:
-`--shell cmd|powershell|<exe>`, `--cols`, `--rows`.
+On Windows the server runs the shell under a **pseudoconsole (ConPTY)**, so cmd/PowerShell emit full VT — colours, cursor control and the OSC window-title ("caption"). The client switches its console into a VT terminal (`ENABLE_VIRTUAL_TERMINAL_PROCESSING` for output, `ENABLE_VIRTUAL_TERMINAL_INPUT` + raw input) and renders them; arrow/ function keys and Ctrl-C pass through to the remote shell, so **Ctrl-]** is the local quit. ConPTY requires **Windows 10 1809+**. Server extra flags: `--shell cmd|powershell|<exe>`, `--cols`, `--rows`.
+
+On Linux the server uses a pseudo terminal with `TERM=xterm-256color`, and the client puts the local terminal into raw mode. See [Shell server](#shell-server) for which shell runs and with whose rights.
+
+The server runs until you stop it with Ctrl-C. Each client gets a fresh shell, which ends when the client disconnects; then the server waits for the next one. It handles one client at a time: if a client vanished without saying goodbye (killed, machine rebooted), the next one simply takes over. If the cable is unplugged, the server waits until it is back.
 
 ## EasyTun — TCP forwarder
-One binary, two roles. For RDP, the cable's data interface must reach the target
-system directly (if the target is itself behind a passthrough, expose the cable
-to it there), so both ends are Windows:
+One binary, two roles. For RDP, the cable's data interface must reach the target system directly (if the target is itself behind a passthrough, expose the cable to it there), so both ends are Windows in this example:
 
 ```
 workstation (Windows)  ──USB3 cable──  target system (Windows)
   EasyTun client                         EasyTun server
-  mstsc -> 127.0.0.1:3389                 -> 127.0.0.1:3389 (target's own RDP)
+  mstsc -> 127.0.0.2:3389                 -> 127.0.0.1:3389 (target's own RDP)
 ```
 
 Target system:
@@ -122,8 +170,13 @@ EasyTun server --allow 127.0.0.1:3389
 ```
 Workstation:
 ```
-EasyTun client -L 3389:127.0.0.1:3389
-mstsc /v:127.0.0.1:3389
+EasyTun client --bind 127.0.0.2 -L 3389:127.0.0.1:3389
+mstsc /v:127.0.0.2:3389
+```
+SSH into a Linux target, from Windows or Linux:
+```
+easytun server --allow 127.0.0.1:22      # target
+easytun client -L 2222:127.0.0.1:22      # workstation, then: ssh -p 2222 user@127.0.0.1
 ```
 Multiple services at once (RDP + SSH):
 ```
@@ -135,18 +188,12 @@ EasyTun list
 EasyTun server [--allow host:port]... [--allow-any] [devopts]
 EasyTun client [--bind ADDR] -L lport:rhost:rport [-L ...]  [devopts]
 ```
-- Client listeners bind to `127.0.0.1` by default; use `--bind 127.0.0.2` for RDP,
-  since `mstsc /v:127.0.0.1` refuses to connect to the local machine ("you already
-  have a console session", `0x708`).
-- Server is default-deny: without `--allow`/`--allow-any` it permits only
-  `127.0.0.1:3389`. `rhost` resolves on the server side, so it can also reach
-  anything the server box can (`-L 8080:10.0.0.5:80` with `--allow 10.0.0.5:80`).
+- Client listeners bind to `127.0.0.1` by default; use `--bind 127.0.0.2` for RDP, since `mstsc /v:127.0.0.1` refuses to connect to the local machine ("you already have a console session", `0x708`).
+- The server runs until you stop it. When a client goes away its connections are closed, and the next client can connect. If the cable is unplugged, the server waits until it is back.
+- Server is default-deny: without `--allow`/`--allow-any` it permits only `127.0.0.1:3389` (on Linux `127.0.0.1:22`). `rhost` resolves on the server side, so it can also reach anything the server box can (`-L 8080:10.0.0.5:80` with `--allow 10.0.0.5:80`).
 
-### Server as a service (survive sign-out)
-A normal `EasyTun server` runs in your interactive session and dies when you sign
-out — a problem for RDP into a single-session client Windows, where you must sign
-the console user out first to avoid `0x708`. Run the server as a **LocalSystem
-service** instead: it lives in session 0 and keeps bridging across sign-out.
+### Server as a Windows service (survive sign-out)
+A normal `EasyTun server` runs in your interactive session and dies when you sign out — a problem for RDP into a single-session client Windows, where you must sign the console user out first to avoid `0x708`. Run the server as a **LocalSystem service** instead: it lives in session 0 and keeps bridging across sign-out.
 ```
 EasyTun service install [--allow host:port]... [devopts]   # creates EasyTunServer (demand-start)
 EasyTun service start                                       # then sign out
@@ -155,19 +202,14 @@ EasyTun service uninstall
 ```
 Notes:
 - `install`/`start`/`stop`/`uninstall` need admin; EasyTun self-elevates (UAC).
-- Runs as LocalSystem, which the self-install's WinUSB security descriptor grants
-  access (`…;;;SY`). If `MI_00` is on `transfercable.inf` and LocalSystem is denied,
-  reconfigure the account: `sc config EasyTunServer obj= .\You password= ***`.
-- Demand-start on purpose: the service holds the single cable interface while
-  running, so `stop` it to hand the cable back to EasyShell / Total Commander.
-- Typical RDP-after-sign-out flow: `service install --allow 127.0.0.1:3389` →
-  `service start` → sign out → from the workstation
-  `EasyTun client --bind 127.0.0.2 -L 3389:127.0.0.1:3389` → `mstsc /v:127.0.0.2:3389`.
+- Runs as LocalSystem, which the self-install's WinUSB security descriptor grants access (`…;;;SY`). If `MI_00` is on `transfercable.inf` and LocalSystem is denied, reconfigure the account: `sc config EasyTunServer obj= .\You password= ***`.
+- Demand-start on purpose: the service holds the single cable interface while running, so `stop` it to hand the cable back to EasyShell / Total Commander.
+- Typical RDP-after-sign-out flow: `service install --allow 127.0.0.1:3389` → `service start` → sign out → from the workstation `EasyTun client --bind 127.0.0.2 -L 3389:127.0.0.1:3389` → `mstsc /v:127.0.0.2:3389`.
 
 ### Full tunnel (layer 3) — all traffic to an IP
-The `-L` forwarder only carries the TCP ports you map. When you need *everything* for a destination — any port, any protocol (ICMP, UDP, …), no per-service `--allow` — use `l3` mode, a point-to-point layer-3 tunnel over the cable. Each end brings up a [Wintun](https://www.wintun.net/) adapter (WireGuard's signed userland TUN) and raw IP packets ride the same CRC-framed transport. A dropped/corrupt packet is simply discarded; TCP above it retransmits, so there is no stream corruption.
+The `-L` forwarder only carries the TCP ports you map. When you need *everything* for a destination — any port, any protocol (ICMP, UDP, …), no per-service `--allow` — use `l3` mode, a point-to-point layer-3 tunnel over the cable. Each end brings up a virtual adapter ([Wintun](https://www.wintun.net/), WireGuard's signed userland TUN, on Windows; `/dev/net/tun` on Linux) and raw IP packets ride the same CRC-framed transport. A dropped/corrupt packet is simply discarded; TCP above it retransmits, so there is no stream corruption.
 
-Requires `wintun.dll` next to `EasyTun.exe` (download the official signed build from wintun.net) and admin rights (creating the adapter installs its driver).
+For Linux see [Layer-3 tunnel](#layer-3-tunnel). On Windows it requires `wintun.dll` next to `EasyTun.exe` (download the official signed build from wintun.net; use the DLL matching the build — `bin\amd64` for x64, `bin\x86` for the 32-bit build) and admin rights (creating the adapter installs its driver).
 
 ```
 EasyTun l3 server                        # target system; tunnel IP 10.77.0.2
@@ -176,39 +218,34 @@ EasyTun l3 client --route 192.168.1.50/32  # workstation; tunnel IP 10.77.0.1
 
 Default link: client `10.77.0.1` ↔ server `10.77.0.2` (a `/24`). Two ways to reach the target:
 - **Directly at its tunnel IP.** The target's own services already listen on the adapter, so from the workstation just use `10.77.0.2` — e.g. `mstsc /v:10.77.0.2`. No route, no `--allow`, no port map.
-- **At its real address(es)** via `--route <CIDR>` on the client. Every packet for that destination is pulled into the cable. When the destination is one of the target's own IPs this works out of the box (weak-host receive); routing it on to *other* LAN hosts needs IP-forwarding (and usually NAT) enabled on the target.
+- **At its real address(es)** via `--route <CIDR>` on the client. Every packet for that destination is pulled into the cable. When the destination is one of the target's own IPs this works out of the box (weak-host receive); routing it on to *other* LAN hosts needs IP-forwarding (and usually NAT) enabled on the target; the commands for a Linux target are under [Layer-3 tunnel](#layer-3-tunnel).
 
 CLI:
 ```
 EasyTun l3 client|server [--route CIDR]... [--tun-ip A] [--peer-ip B] [--prefix N] [--mtu M] [devopts]
 ```
 - `--tun-ip`/`--peer-ip`/`--prefix` override the default addressing; `--mtu` defaults to 1400 (lower it if you forward onto a network with a smaller MTU).
-- Run the l3 server in session 0 so it survives sign-out: `EasyTun service install --l3 [--route …]` then `service start`.
+- On Windows, run the l3 server in session 0 so it survives sign-out: `EasyTun service install --l3 [--route …]` then `service start`.
 
 ---
 
 ## Protocol
-The PL27A1 is a pass-through FIFO, so both tools treat the link as a raw byte
-stream and the receiver resynchronizes on magic + CRC32 (survives partial
-transfers, stale buffers, reconnects).
-
-- **EasyShell:** 20-byte header `{magic, type, flags, version, seq, len, crc}` +
-  payload. Types: Hello, Data, Bye, Ping/Pong, Exit, Resize. The `Hello` payload
-  carries a 4-byte `{abi, platform, role, flags}` so each end knows the peer's
-  platform (Windows/Linux) and role; an empty Hello is treated as a legacy/unknown
-  peer. `Resize` (client->server, `u16 cols + u16 rows`) is sent at startup and
-  whenever the client window changes; the server applies it via
-  `ResizePseudoConsole`, so full-screen apps reflow.
-- **EasyTun:** 24-byte header adds a `stream` field. Types: Hello, Open(u16 port +
-  host), OpenAck(status), Data, Close, Ping/Pong. Each accepted socket is one
-  stream; the client allocates stream ids and waits for OpenAck before pumping, so
-  the first client bytes (e.g. the RDP X.224 request) aren't dropped before the
-  server has connected. `l3` mode adds one more type, `IpPacket`: each frame is a
-  whole IP packet (stream unused) handed to/from the Wintun adapter.
+The PL27A1 is a pass-through FIFO, so both tools treat the link as a raw byte stream of framed messages, and the receiver resynchronizes on magic + CRC (survives partial transfers, stale buffers, reconnects). The format is the same on Windows and Linux. See [protocol.md](protocol.md) for headers, frame types, session flow and known limitations.
 
 ## Limits / notes
-- No auth or crypto — physical point-to-point debug links. If either box is
-  untrusted, add a shared-secret check in the Hello exchange.
-- EasyTun serializes writes onto the single OUT pipe; a stalled stream applies
-  backpressure to all (one cable, ~20–30 MB/s real). Fine for RDP/SSH debugging.
-  Per-stream cable->socket backlog capped at 4 MiB (end-to-end flow control).
+- No auth or crypto — physical point-to-point debug links. If either box is untrusted, add a shared-secret check in the Hello exchange.
+- EasyTun serializes writes onto the single OUT pipe; a stalled stream applies backpressure to all (one cable, ~20–30 MB/s real). Fine for RDP/SSH debugging. Per-stream cable->socket backlog capped at 4 MiB (end-to-end flow control).
+
+---
+
+## Trademarks
+EasyConnect is an independent, unofficial project. It is not affiliated with, endorsed by, or sponsored by any of the parties named below. Their product and company names appear only to identify the hardware and software EasyConnect interoperates with (nominative use).
+
+- **Total Commander** is a trademark of Christian Ghisler (C. Ghisler & Co.).
+- **StarTech.com** and **USB3LINK** are trademarks of StarTech.com Ltd.
+- **Prolific** and **PL27A1** are trademarks of Prolific Technology Inc.
+- **Microsoft**, **Windows** and **WinUSB** are trademarks of Microsoft Corporation.
+- **Linux** is the registered trademark of Linus Torvalds.
+- **WireGuard** and **Wintun** are trademarks of Jason A. Donenfeld.
+
+All other trademarks are the property of their respective owners.

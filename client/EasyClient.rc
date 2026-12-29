@@ -1,0 +1,7 @@
+#include <windows.h>
+#include "../common/version.h"
+
+#define EC_FILENAME "EasyClient.exe"
+#define EC_DESC     "EasyConnect - remote console client over the PL27A1 USB cable"
+
+#include "../common/versioninfo.rc.inc"

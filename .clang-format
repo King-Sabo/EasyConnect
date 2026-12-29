@@ -1,0 +1,69 @@
+BasedOnStyle: LLVM
+Language: Cpp
+
+# Qt's moc/signals-slots idiom and heavy templating want a bit more room
+ColumnLimit: 120
+IndentWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 8
+ConstructorInitializerIndentWidth: 8
+
+BreakBeforeBraces: Linux
+InsertBraces: true
+InsertNewlineAtEOF: true
+
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Empty   # keep lambda bodies expanded, only allow []{} on one line
+
+SpaceBeforeParens: ControlStatementsExceptControlMacros
+BitFieldColonSpacing: After
+SpaceBeforeInheritanceColon: false
+
+IndentCaseLabels: false
+IndentGotoLabels: false
+
+ReflowComments: Never
+SortIncludes: Never
+
+BinPackParameters: OnePerLine
+BinPackArguments: false
+
+# --- Alignment ---
+AlignConsecutiveMacros: AcrossComments
+AlignConsecutiveAssignments:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: true
+  AlignCompound: true
+  AlignFunctionPointers: false
+  PadOperators: true
+AlignConsecutiveDeclarations:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+  AlignCompound: true
+  AlignFunctionPointers: true
+  PadOperators: true
+PackConstructorInitializers: Never
+BreakConstructorInitializers: BeforeColon
+
+# --- Includes: your own headers first, then system, then Boost/Qt/Botan/etc. ---
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex:    '^".*\.(hxx|h)"$'
+    Priority: 0
+  - Regex:    '^<Q[A-Za-z0-9_]+>$'        # Qt headers, e.g. <QString>
+    Priority: 1
+  - Regex:    '^<boost/.*>$'
+    Priority: 2
+  - Regex:    '^<botan/.*>$'
+    Priority: 3
+  - Regex:    '^<(assert|cassert|complex|cctype|cerrno|cfenv|cfloat|cinttypes|climits|clocale|cmath|csetjmp|csignal|cstdarg|cstdbool|cstddef|cstdint|cstdio|cstdlib|cstring|ctgmath|ctime|cwchar|cwctype)>$'
+    Priority: 4
+  - Regex:    '.*'
+    Priority: 5

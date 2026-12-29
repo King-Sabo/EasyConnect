@@ -1,0 +1,12 @@
+# EasyTun server on the target system. Edit ExecStart with
+# "systemctl edit --full easytun" to allow other ports, or use "l3 server".
+[Unit]
+Description=EasyTun USB cable tunnel server
+
+[Service]
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/easytun server --allow 127.0.0.1:22
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

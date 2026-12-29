@@ -1,0 +1,4 @@
+# Lets the user logged in at the machine open a PL27A1 cable without root.
+# For headless use add e.g. GROUP="plugdev", MODE="0660".
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="067b", ATTR{idProduct}=="27a1", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="067b", ATTR{idProduct}=="27a7", TAG+="uaccess"
