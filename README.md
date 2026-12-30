@@ -1,3 +1,5 @@
+![EasyConnect: remote shells and tunneling over USB, for Windows and Linux](EasyConnect_Wide.png)
+
 # EasyConnect Suite
 
 [![build](https://github.com/King-Sabo/EasyConnect/actions/workflows/build.yml/badge.svg)](https://github.com/King-Sabo/EasyConnect/actions/workflows/build.yml)
