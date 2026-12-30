@@ -55,11 +55,11 @@ There is no driver to install; the tools talk to the cable through libusb. The k
 `l3` mode (see [Full tunnel](#full-tunnel-layer-3--all-traffic-to-an-ip)) needs no extra software on Linux. It uses the kernel's own `/dev/net/tun`; Wintun is only needed on a Windows end. Requirements are root (or `CAP_NET_ADMIN` plus access to the cable) and the `tun` driver (`CONFIG_TUN`). If `/dev/net/tun` is missing, try `sudo modprobe tun`.
 
 ```
-sudo easytun l3 server                              # target, 10.77.0.2
-sudo easytun l3 client --route 192.168.1.50/32      # workstation, 10.77.0.1
+sudo easytun l3 server      # target, gets 10.77.0.2
+sudo easytun l3 client      # workstation, gets 10.77.0.1
 ```
 
-`easytun` creates the interface (`easytun0`) and sets its address, MTU and routes. All of that disappears when it exits. The target is then reachable at `10.77.0.2`, e.g. `ssh user@10.77.0.2`. `--route` is only needed for other addresses, and works as is if they belong to the target itself.
+`easytun` creates the interface (`easytun0`) and sets its address, MTU and routes. All of that disappears when it exits. The target is then reachable at `10.77.0.2`, e.g. `ssh user@10.77.0.2`. You do not need `--route` for that; see [When to use `--route`](#when-to-use---route).
 
 **Reaching other machines behind a Linux target.** Turn on forwarding and NAT on the target, and route the network into the tunnel on the workstation:
 ```
@@ -223,13 +223,21 @@ The `-L` forwarder only carries the TCP ports you map. When you need *everything
 For Linux see [Layer-3 tunnel](#layer-3-tunnel). On Windows it requires `wintun.dll` next to `EasyTun.exe` (download the official signed build from wintun.net; use the DLL matching the build — `bin\amd64` for x64, `bin\x86` for the 32-bit build) and admin rights (creating the adapter installs its driver).
 
 ```
-EasyTun l3 server                        # target system; tunnel IP 10.77.0.2
-EasyTun l3 client --route 192.168.1.50/32  # workstation; tunnel IP 10.77.0.1
+EasyTun l3 server        # target system, gets 10.77.0.2
+EasyTun l3 client        # workstation,   gets 10.77.0.1
 ```
 
-Default link: client `10.77.0.1` ↔ server `10.77.0.2` (a `/24`). Two ways to reach the target:
-- **Directly at its tunnel IP.** The target's own services already listen on the adapter, so from the workstation just use `10.77.0.2` — e.g. `mstsc /v:10.77.0.2`. No route, no `--allow`, no port map.
-- **At its real address(es)** via `--route <CIDR>` on the client. Every packet for that destination is pulled into the cable. When the destination is one of the target's own IPs this works out of the box (weak-host receive); routing it on to *other* LAN hosts needs IP-forwarding (and usually NAT) enabled on the target; the commands for a Linux target are under [Layer-3 tunnel](#layer-3-tunnel).
+That is all you need. From the workstation, use **`10.77.0.2`** as the target's address, for any port and protocol:
+```
+ping 10.77.0.2
+mstsc /v:10.77.0.2       # or: ssh user@10.77.0.2
+```
+These addresses exist only inside the tunnel, so this traffic always uses the cable. Everything else stays on your normal network. If only `ping` gets no answer from a Windows target, its firewall is probably blocking ping.
+
+#### When to use `--route`
+`--route <CIDR>` on the client sends additional destinations through the cable. The address is always one on the **target's** side, never the workstation's own. There are two uses:
+- **The target's normal LAN address.** If the target is `192.168.1.50` in your network, `EasyTun l3 client --route 192.168.1.50/32` makes that address go over the cable, too (`/32` means this one address). Without it, `192.168.1.50` still goes over the LAN.
+- **Other machines behind the target**, e.g. `--route 192.168.1.0/24`. The target then has to forward packets, which needs IP forwarding and usually NAT; the commands for a Linux target are under [Layer-3 tunnel](#layer-3-tunnel). Do not route a network that the workstation itself is in.
 
 CLI:
 ```
