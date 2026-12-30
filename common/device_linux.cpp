@@ -5,15 +5,16 @@
 // turns the cable into a network interface (usb0). It is detached while a tool
 // holds the interface and re-attached on close.
 #include "device.h"
+#include "trace.h"
 #include <libusb.h>
 #include <algorithm>
+#include <chrono>
 #include <memory>
 
 namespace
 {
-constexpr uint16_t kVid            = 0x067B;
-constexpr unsigned kWriteTimeoutMs = 15000;       // same limit as the WinUSB backend
-constexpr size_t   kWriteChunk     = 1024 * 1024; // must be a multiple of the packet size
+constexpr uint16_t kVid        = 0x067B;
+constexpr size_t   kWriteChunk = 1024 * 1024; // must be a multiple of the packet size
 
 struct CtxDel {
     void operator()(libusb_context *c) const
@@ -178,6 +179,7 @@ void UsbDevice::close()
 bool UsbDevice::open(const std::wstring &path, std::wstring *err)
 {
     close();
+    noWrites_ = false;
     auto fail = [&](const std::wstring &what) {
         if (err) {
             *err = what;
@@ -200,6 +202,18 @@ bool UsbDevice::open(const std::wstring &path, std::wstring *err)
         seen = true;
         if (findPipes(d, p)) {
             rc = libusb_open(d, &dev_);
+            if (trace::on && rc == 0) {
+                static const char *const speeds[] = {"unknown", "1.5M", "12M", "480M", "5G", "10G", "20G"};
+                const int                s        = libusb_get_device_speed(d);
+                trace::log("device %s: speed %s, interface %d, in 0x%02x, out 0x%02x (packet %d), kernel driver %s",
+                           wtoutf8(path).c_str(),
+                           speeds[s >= 0 && s < 7 ? s : 0],
+                           p.iface,
+                           p.in,
+                           p.out,
+                           p.outMax,
+                           libusb_kernel_driver_active(dev_, p.iface) == 1 ? "attached, will be detached" : "none");
+            }
         }
         return true;
     });
@@ -263,6 +277,7 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
     int got = 0;
     int rc  = libusb_bulk_transfer(dev_, epIn_, buf, (int)cap, &got, timeoutMs);
     if (got > 0) {
+        trace::bytes("in", buf, (size_t)got);
         return got; // a timeout can still have delivered data; it must not be dropped
     }
     if (rc == 0 || rc == LIBUSB_ERROR_TIMEOUT || rc == LIBUSB_ERROR_INTERRUPTED) {
@@ -277,8 +292,73 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
     return -1;
 }
 
-bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
+// Like libusb_bulk_transfer(), but cancel makes it return early.
+static int bulkOut(libusb_context          *ctx,
+                   libusb_device_handle    *dev,
+                   uint8_t                  ep,
+                   uint8_t                 *data,
+                   int                      len,
+                   int                     *sent,
+                   uint32_t                 timeoutMs,
+                   const std::atomic<bool> &cancel)
 {
+    *sent              = 0;
+    libusb_transfer *t = libusb_alloc_transfer(0);
+    if (!t) {
+        return LIBUSB_ERROR_NO_MEM;
+    }
+    int done = 0;
+    libusb_fill_bulk_transfer(
+            t,
+            dev,
+            ep,
+            data,
+            len,
+            [](libusb_transfer *x) {
+                *(int *)x->user_data = 1;
+            },
+            &done,
+            0);
+    int rc = libusb_submit_transfer(t);
+    if (rc != 0) {
+        libusb_free_transfer(t);
+        return rc;
+    }
+    const auto end      = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    bool       given_up = false;
+    while (!done) {
+        timeval tv{0, 50000};
+        libusb_handle_events_timeout_completed(ctx, &tv, &done);
+        if (!done && !given_up && (cancel || std::chrono::steady_clock::now() >= end)) {
+            given_up = true;
+            libusb_cancel_transfer(t);
+        }
+    }
+    *sent = t->actual_length;
+    switch (t->status) {
+    case LIBUSB_TRANSFER_COMPLETED:
+        rc = 0;
+        break;
+    case LIBUSB_TRANSFER_CANCELLED:
+        rc = LIBUSB_ERROR_TIMEOUT;
+        break;
+    case LIBUSB_TRANSFER_STALL:
+        rc = LIBUSB_ERROR_PIPE;
+        break;
+    case LIBUSB_TRANSFER_NO_DEVICE:
+        rc = LIBUSB_ERROR_NO_DEVICE;
+        break;
+    default:
+        rc = LIBUSB_ERROR_IO;
+        break;
+    }
+    libusb_free_transfer(t);
+    return rc;
+}
+
+bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err, uint32_t timeoutMs)
+{
+    trace::bytes("out", data, len);
     if (!dev_) {
         if (err) {
             *err = L"not open";
@@ -295,13 +375,21 @@ bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
         if (chunk == 0) {
             zlp = false;
         }
-        int rc  = libusb_bulk_transfer(dev_, epOut_, const_cast<uint8_t *>(data), chunk, &sent, kWriteTimeoutMs);
+        int rc  = noWrites_
+                          ? LIBUSB_ERROR_TIMEOUT
+                          : bulkOut(ctx_, dev_, epOut_, const_cast<uint8_t *>(data), chunk, &sent, timeoutMs, noWrites_);
         data   += sent;
         len    -= (size_t)sent;
+        if (rc == LIBUSB_ERROR_PIPE) {
+            libusb_clear_halt(dev_, epOut_); // so that the next write can work
+        }
         if (rc != 0) {
+            trace::log("out: %s",
+                       rc == LIBUSB_ERROR_TIMEOUT ? "given up, the cable takes no data" : libusb_error_name(rc));
             if (err) {
-                *err = rc == LIBUSB_ERROR_TIMEOUT ? L"bulk write: timeout (peer not reading)"
-                                                  : L"bulk write: " + usbErr(rc);
+                *err = noWrites_                    ? L"bulk write: cancelled"
+                       : rc == LIBUSB_ERROR_TIMEOUT ? L"bulk write: timeout (peer not reading)"
+                                                    : L"bulk write: " + usbErr(rc);
             }
             return false;
         }

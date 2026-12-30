@@ -3,6 +3,7 @@
 #include "device.h"
 #include "frame.h"
 #include "session.h"
+#include "trace.h"
 #include "version.h"
 #include <atomic>
 #include <cerrno>
@@ -206,7 +207,7 @@ static void usage()
     printf("EasyServer - gives each client on the USB cable a shell. Runs until stopped.\n\n"
            "Usage:\n"
            "  easyserver [--shell <command>] [--cols N] [--rows N]\n"
-           "             [--vid HHHH] [--pid HHHH] [--path <bus-port>]\n"
+           "             [--vid HHHH] [--pid HHHH] [--path <bus-port>] [--verbose]\n"
            "  easyserver --list\n"
            "  easyserver --version\n\n"
            "Options:\n"
@@ -215,7 +216,8 @@ static void usage()
            "  --cols/--rows        initial terminal size (default 120x30)\n"
            "  --vid/--pid/--path   select the device (default VID 067B, PID 27A7/27A1;\n"
            "                       path as shown by --list, e.g. 3-1.2)\n"
-           "  --list               list cables\n");
+           "  --list               list cables\n"
+           "  --verbose            log the USB transfers to stderr (try: 2>log.txt)\n");
 }
 
 int main(int argc, char **argv)
@@ -239,6 +241,8 @@ int main(int argc, char **argv)
             return 0;
         } else if (a == "--list") {
             listOnly = true;
+        } else if (a == "--verbose" || a == "-v") {
+            trace::on = true;
         } else if (a == "--shell" && more) {
             shell = argv[++i];
         } else if (a == "--path" && more) {

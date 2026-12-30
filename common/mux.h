@@ -59,6 +59,18 @@ class MuxChannel
     // 1 = frame, 0 = timeout, -1 = error/closed.
     int recv(mux::Type *t, uint32_t *stream, std::vector<uint8_t> *payload, uint32_t timeoutMs, std::wstring *err);
 
+    // Something was received from another tool or protocol version since the last
+    // call: says so in *why. Only for the thread that calls recv().
+    bool newStranger(std::wstring *why)
+    {
+        if (!(in_.stranger() != reported_)) {
+            return false;
+        }
+        reported_ = in_.stranger();
+        *why      = reported_.explain(mux::kMagic, mux::kVersion);
+        return true;
+    }
+
     // Runs fn (close or reopen the device) while no send() is in progress. Only
     // for the thread that calls recv().
     template <typename Fn> auto exclusive(Fn fn)
@@ -71,6 +83,7 @@ class MuxChannel
   private:
     UsbDevice            &dev_;
     Deframer<mux::Header> in_;
+    Stranger              reported_;
     std::mutex            wmtx_;
     uint32_t              seqOut_ = 0;
 };

@@ -114,7 +114,11 @@ class FrameChannel
     {
     }
 
-    bool send(proto::Type t, const uint8_t *data, uint32_t len, std::wstring *err);
+    bool send(proto::Type    t,
+              const uint8_t *data,
+              uint32_t       len,
+              std::wstring  *err,
+              uint32_t       timeoutMs = UsbDevice::kWriteTimeoutMs);
     bool sendEmpty(proto::Type t, std::wstring *err)
     {
         return send(t, nullptr, 0, err);
@@ -123,9 +127,22 @@ class FrameChannel
     // 1 = frame, 0 = timeout, -1 = error/closed.
     int recv(proto::Type *t, std::vector<uint8_t> *payload, uint32_t timeoutMs, std::wstring *err);
 
+    // Something was received from another tool or protocol version since the last
+    // call: says so in *why. Only for the thread that calls recv().
+    bool newStranger(std::wstring *why)
+    {
+        if (!(in_.stranger() != reported_)) {
+            return false;
+        }
+        reported_ = in_.stranger();
+        *why      = reported_.explain(proto::kMagic, proto::kVersion);
+        return true;
+    }
+
   private:
     UsbDevice              &dev_;
     Deframer<proto::Header> in_;
+    Stranger                reported_;
     std::mutex              wmtx_;
     uint32_t                seqOut_ = 0;
 };

@@ -2,7 +2,7 @@
 #include "crc32.h"
 #include <cstring>
 
-bool FrameChannel::send(proto::Type t, const uint8_t *data, uint32_t len, std::wstring *err)
+bool FrameChannel::send(proto::Type t, const uint8_t *data, uint32_t len, std::wstring *err, uint32_t timeoutMs)
 {
     std::lock_guard<std::mutex> lk(wmtx_);
     std::vector<uint8_t>        frame(sizeof(proto::Header) + len);
@@ -17,7 +17,7 @@ bool FrameChannel::send(proto::Type t, const uint8_t *data, uint32_t len, std::w
     if (len) {
         memcpy(frame.data() + sizeof(proto::Header), data, len);
     }
-    return dev_.write(frame.data(), frame.size(), err);
+    return dev_.write(frame.data(), frame.size(), err, timeoutMs);
 }
 
 int FrameChannel::recv(proto::Type *t, std::vector<uint8_t> *payload, uint32_t timeoutMs, std::wstring *err)

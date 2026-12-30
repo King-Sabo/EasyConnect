@@ -65,6 +65,7 @@
     <ClInclude Include="driver.h" />
     <ClInclude Include="crc32.h" />
     <ClInclude Include="deframer.h" />
+    <ClInclude Include="trace.h" />
     <ClInclude Include="version.h" />
   </ItemGroup>
   <ItemGroup>

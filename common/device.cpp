@@ -1,4 +1,5 @@
 #include "device.h"
+#include "trace.h"
 #include "crc32.h"
 #include <setupapi.h>
 #include <cfgmgr32.h>
@@ -283,6 +284,8 @@ bool UsbDevice::initPipes(std::wstring *err)
         return false;
     }
 
+    trace::log("pipes: in 0x%02x (packet %u), out 0x%02x (packet %u)", epIn_, inMax_, epOut_, outMax_);
+
     ULONG tmo = 0;
     UCHAR on  = 1;
     WinUsb_SetPipePolicy(wu_, epIn_, PIPE_TRANSFER_TIMEOUT, sizeof(tmo), &tmo);
@@ -302,7 +305,8 @@ bool UsbDevice::initPipes(std::wstring *err)
 bool UsbDevice::open(const std::wstring &path, std::wstring *err)
 {
     close();
-    h_ = CreateFileW(path.c_str(),
+    noWrites_ = false;
+    h_        = CreateFileW(path.c_str(),
                      GENERIC_READ | GENERIC_WRITE,
                      FILE_SHARE_READ | FILE_SHARE_WRITE,
                      nullptr,
@@ -378,6 +382,7 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
     ResetEvent(hEvtIn_);
     ULONG got = 0;
     if (WinUsb_ReadPipe(wu_, epIn_, buf, (ULONG)cap, &got, &ov)) {
+        trace::bytes("in", buf, got);
         return (int)got;
     }
     if (GetLastError() != ERROR_IO_PENDING) {
@@ -395,6 +400,9 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
         // them desyncs the framer and corrupts the tunneled stream (RDP 0xc06).
         ULONG g2 = 0;
         WinUsb_GetOverlappedResult(wu_, &ov, &g2, FALSE);
+        if (g2) {
+            trace::bytes("in", buf, g2);
+        }
         return (int)g2;
     }
     if (!WinUsb_GetOverlappedResult(wu_, &ov, &got, FALSE)) {
@@ -407,11 +415,13 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
         }
         return -1;
     }
+    trace::bytes("in", buf, got);
     return (int)got;
 }
 
-bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
+bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err, uint32_t timeoutMs)
 {
+    trace::bytes("out", data, len);
     if (!wu_) {
         if (err) {
             *err = L"not open";
@@ -420,6 +430,12 @@ bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
     }
     size_t off = 0;
     while (off < len) {
+        if (noWrites_) {
+            if (err) {
+                *err = L"WritePipe: cancelled";
+            }
+            return false;
+        }
         OVERLAPPED ov{};
         ov.hEvent = hEvtOut_;
         ResetEvent(hEvtOut_);
@@ -433,11 +449,16 @@ bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
                 }
                 return false;
             }
-            if (WaitForSingleObject(hEvtOut_, 15000) == WAIT_TIMEOUT) {
+            const ULONGLONG end = GetTickCount64() + timeoutMs;
+            DWORD           w;
+            while ((w = WaitForSingleObject(hEvtOut_, 50)) == WAIT_TIMEOUT && !noWrites_ && GetTickCount64() < end) {
+            }
+            if (w == WAIT_TIMEOUT) {
                 WinUsb_AbortPipe(wu_, epOut_);
                 WaitForSingleObject(hEvtOut_, INFINITE);
+                trace::log("out: given up, the cable takes no data");
                 if (err) {
-                    *err = L"WritePipe: timeout (peer not reading)";
+                    *err = noWrites_ ? L"WritePipe: cancelled" : L"WritePipe: timeout (peer not reading)";
                 }
                 return false;
             }
@@ -445,6 +466,7 @@ bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
                 if (err) {
                     *err = L"GetOverlappedResult(out): " + lastErr();
                 }
+                WinUsb_ResetPipe(wu_, epOut_); // so that the next write can work
                 return false;
             }
         }

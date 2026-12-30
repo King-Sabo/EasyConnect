@@ -147,13 +147,24 @@ easyserver                           # Linux: your login shell; or: --shell <com
 ```
 Terminal machine:
 ```
-EasyClient                           # Ctrl-] to quit
+EasyClient                           # Ctrl-] or Ctrl+F12 to quit
 ```
-On Windows the server runs the shell under a **pseudoconsole (ConPTY)**, so cmd/PowerShell emit full VT — colours, cursor control and the OSC window-title ("caption"). The client switches its console into a VT terminal (`ENABLE_VIRTUAL_TERMINAL_PROCESSING` for output, `ENABLE_VIRTUAL_TERMINAL_INPUT` + raw input) and renders them; arrow/ function keys and Ctrl-C pass through to the remote shell, so **Ctrl-]** is the local quit. ConPTY requires **Windows 10 1809+**. Server extra flags: `--shell cmd|powershell|<exe>`, `--cols`, `--rows`.
+On Windows the server runs the shell under a **pseudoconsole (ConPTY)**, so cmd/PowerShell emit full VT — colours, cursor control and the OSC window-title ("caption"). The client switches its console into a VT terminal (`ENABLE_VIRTUAL_TERMINAL_PROCESSING` for output, `ENABLE_VIRTUAL_TERMINAL_INPUT` + raw input) and renders them; arrow/ function keys and Ctrl-C pass through to the remote shell, so **Ctrl-]** and **Ctrl+F12** are the local quit keys. Use Ctrl+F12 where Ctrl-] cannot be typed, such as on a German keyboard. ConPTY requires **Windows 10 1809+**. Server extra flags: `--shell cmd|powershell|<exe>`, `--cols`, `--rows`.
 
 On Linux the server uses a pseudo terminal with `TERM=xterm-256color`, and the client puts the local terminal into raw mode. See [Shell server](#shell-server) for which shell runs and with whose rights.
 
 The server runs until you stop it with Ctrl-C. Each client gets a fresh shell, which ends when the client disconnects; then the server waits for the next one. It handles one client at a time: if a client vanished without saying goodbye (killed, machine rebooted), the next one simply takes over. If the cable is unplugged, the server waits until it is back.
+
+The start order does not matter: the client keeps announcing itself until a server answers.
+
+### No connection?
+- **Use the same release on both machines** (`--version` shows it). A tool that hears another protocol version says so.
+- **Add `--verbose` on both sides** (also works with EasyTun). It logs every USB transfer to stderr, without its content: `EasyClient --verbose 2>client.txt`. If one side logs `out` and the other never logs `in`, the data gets lost in the cable or in a driver.
+- **On Linux, keep the kernel's network driver away from the cable**, then unplug it at both ends and plug it in again:
+```
+echo 'blacklist plusb' | sudo tee /etc/modprobe.d/easyconnect.conf
+sudo modprobe -r plusb
+```
 
 ## EasyTun — TCP forwarder
 One binary, two roles. For RDP, the cable's data interface must reach the target system directly (if the target is itself behind a passthrough, expose the cable to it there), so both ends are Windows in this example:

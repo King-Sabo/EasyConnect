@@ -10,6 +10,7 @@
 //   then:        mstsc /v:127.0.0.2:3389
 #include "platform.h"
 #include "mux.h"
+#include "trace.h"
 #include "version.h"
 #ifdef _WIN32
 #include "driver.h"
@@ -389,6 +390,9 @@ static void readerLoop()
             logf(L"[cable rx] %ls", e.c_str());
             return;
         }
+        if (g_ch->newStranger(&e)) {
+            logf(L"[easytun] %ls", e.c_str());
+        }
         if (r == 0) {
             continue;
         }
@@ -650,6 +654,9 @@ static int runL3(bool server, L3Opts o, const DevOpts &dev)
             }
             reopenCable(udev, dev);
             continue;
+        }
+        if (g_ch->newStranger(&er)) {
+            logf(L"[l3] %ls", er.c_str());
         }
         if (r == 0) {
             continue;
@@ -1053,6 +1060,7 @@ static void usage()
             L"  devopts:  --vid HHHH  --pid HHHH  --path <bus-port, e.g. 3-1.2>\n"
 #endif
             L"            (default VID 067B, PID 27A7/27A1)\n"
+            L"            --verbose logs the USB transfers to stderr\n"
             L"  l3            layer-3 tunnel: carries ALL protocols/ports for a routed\n"
             L"                destination over the cable. Default link 10.77.0.1 (client)\n"
             L"                <-> 10.77.0.2 (server); reach the target directly at its\n"
@@ -1104,6 +1112,12 @@ int wmain(int argc, wchar_t **argv)
         return 1;
     }
 #endif
+    for (int i = 2; i < argc; ++i) {
+        std::wstring a = argv[i];
+        if (a == L"--verbose" || a == L"-v") {
+            trace::on = true;
+        }
+    }
     installStopSignals(&g_run);
 
     if (mode == L"l3") {

@@ -4,6 +4,7 @@
 #include "device.h"
 #include "frame.h"
 #include "mux.h"
+#include "quitkey.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -174,8 +175,56 @@ static void testConcurrentSend()
     }
 }
 
+static size_t quitAt(std::initializer_list<const char *> reads, bool hit)
+{
+    QuitKey q;
+    size_t  at = 0;
+    for (const char *r : reads) {
+        at = q.scan((const uint8_t *)r, strlen(r));
+    }
+    CHECK(q.hit() == hit);
+    return at; // in the last read
+}
+
+static void testQuitKey()
+{
+    CHECK(quitAt({"abc\x1d"
+                  "def"},
+                 true) == 3);
+    CHECK(quitAt({"ab\x1b[24;5~x"}, true) == 2);
+    CHECK(quitAt({"ab\x1b", "[24;", "5~"}, true) == 0);
+    CHECK(quitAt({"\x1b[A\x1b[24~\x1b[24;2~\x1b[4;5~ 24;5~"}, false) > 0);
+    // win32-input-mode: Vk;Sc;Uc;Kd;Cs;Rc
+    CHECK(quitAt({"x\x1b[221;27;29;1;8;1_"}, true) == 1); // Ctrl-]
+    CHECK(quitAt({"\x1b[123;88;0;1;8;1_"}, true) == 0);   // left Ctrl+F12
+    CHECK(quitAt({"\x1b[123;88;0;1;292;1_"}, true) == 0); // right Ctrl, NumLock, enhanced
+    CHECK(quitAt({"\x1b[123;88;0;0;8;1_"}, false) > 0);   // key up
+    CHECK(quitAt({"\x1b[123;88;0;1;0;1_"}, false) > 0);   // F12 alone
+    CHECK(quitAt({"\x1b[123;88;0;1;9;1_"}, false) > 0);   // AltGr+F12
+    CHECK(quitAt({"\x1b[57;10;93;1;9;1_"}, false) > 0);   // ']' on a German keyboard
+}
+
+static void testStranger()
+{
+    Cable        c;
+    FrameChannel shell(c.a);
+    MuxChannel   tun(c.b);
+    std::wstring e;
+    CHECK(shell.sendEmpty(proto::Type::Bye, nullptr));
+    CHECK(shell.sendEmpty(proto::Type::Bye, nullptr));
+    CHECK(!tun.newStranger(&e));
+    mux::Type t;
+    uint32_t  id;
+    Bytes     pl;
+    CHECK(tun.recv(&t, &id, &pl, 100, nullptr) == 0);
+    CHECK(tun.newStranger(&e) && e.find(L"runs EasyShell") != std::wstring::npos);
+    CHECK(!tun.newStranger(&e));
+}
+
 int main()
 {
+    testQuitKey();
+    testStranger();
     testConstants();
     testResync();
     testTruncated();

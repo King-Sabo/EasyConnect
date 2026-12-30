@@ -2,7 +2,28 @@
 #include "crc32.h"
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
+
+// What arrived but is not for us; tells why there is no connection.
+struct Stranger {
+    uint32_t magic   = 0; // of an EasyConnect tool, 0 = none seen
+    uint16_t version = 0;
+
+    bool operator!=(const Stranger &o) const
+    {
+        return magic != o.magic || version != o.version;
+    }
+    std::wstring explain(uint32_t ourMagic, uint16_t ourVersion) const
+    {
+        if (magic != ourMagic) {
+            return magic == 0x55424C43 ? L"the other end runs EasyShell (EasyServer/EasyClient), not EasyTun"
+                                       : L"the other end runs EasyTun, not EasyShell (EasyServer/EasyClient)";
+        }
+        return L"the other end speaks protocol version " + std::to_wstring(version) + L", this one version " +
+               std::to_wstring(ourVersion) + L": use the same EasyConnect release on both machines";
+    }
+};
 
 // Cuts frames out of the received byte stream; shared by both protocols. Finds
 // the next frame by magic, version and CRC (see protocol.md, section 2).
@@ -31,7 +52,7 @@ template <typename Header> class Deframer
         size_t off = 0;
         Probe  p;
         while ((p = probe(off)) == Probe::No) {
-            ++off;
+            note(off++);
         }
         bool   ok  = p == Probe::Complete;
         size_t end = off;
@@ -61,7 +82,25 @@ template <typename Header> class Deframer
         return false;
     }
 
+    const Stranger &stranger() const
+    {
+        return stranger_;
+    }
+
   private:
+    // Magic and version are at the same place in both protocols.
+    void note(size_t off)
+    {
+        uint32_t m;
+        uint16_t v;
+        memcpy(&m, acc_.data() + off, sizeof(m));
+        memcpy(&v, acc_.data() + off + 6, sizeof(v));
+        if ((m == 0x55424C43 || m == 0x4E555443) && (m != magic_ || v != version_)) {
+            stranger_.magic   = m;
+            stranger_.version = v;
+        }
+    }
+
     enum class Probe {
         No,
         NeedMore,
@@ -88,4 +127,5 @@ template <typename Header> class Deframer
     const uint16_t       version_;
     const uint32_t       maxPayload_;
     std::vector<uint8_t> acc_;
+    Stranger             stranger_;
 };

@@ -3,15 +3,18 @@
 // name "pair", where the first one to open it listens and the second one connects. Linked instead of
 // device_linux.cpp, never shipped.
 #include "device.h"
+#include "trace.h"
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <poll.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 // The socket is kept in iface_; there is no libusb handle.
+static std::string g_path;
 
 std::vector<DeviceInfo> UsbDevice::list(uint16_t)
 {
@@ -44,9 +47,8 @@ bool UsbDevice::open(const std::wstring &path, std::wstring *err)
     strncpy(a.sun_path, name.c_str(), sizeof(a.sun_path) - 1);
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (connect(s, (sockaddr *)&a, sizeof(a)) == 0) {
-        timeval tv{2, 0}; // stands for the 15 s write timeout of the real backends
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         iface_ = s;
+        g_path = name;
         return true;
     }
     int one = -1;
@@ -79,6 +81,7 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
     }
     ssize_t n = recv(iface_, buf, cap, 0);
     if (n > 0) {
+        trace::bytes("in", buf, (size_t)n);
         return (int)n;
     }
     if (err) {
@@ -87,10 +90,23 @@ int UsbDevice::read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *
     return -1;
 }
 
-bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err)
+bool UsbDevice::write(const uint8_t *data, size_t len, std::wstring *err, uint32_t timeoutMs)
 {
+    trace::bytes("out", data, len);
+    // stands for the 15 s write timeout of the real backends
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min<uint32_t>(timeoutMs, 2000));
     while (len > 0) {
-        ssize_t n = send(iface_, data, len, MSG_NOSIGNAL);
+        pollfd p{iface_, POLLOUT, 0};
+        bool   full = poll(&p, 1, 20) == 0;
+        if (!full && access((g_path + ".blocked").c_str(), F_OK) == 0) { // see Cable in e2e.py
+            full = true;
+            usleep(20000);
+        }
+        if (full && !noWrites_ && std::chrono::steady_clock::now() < end) {
+            continue;
+        }
+        errno     = EAGAIN;
+        ssize_t n = full || noWrites_ ? -1 : send(iface_, data, len, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0 && errno == EINTR) {
             continue;
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end tests: the real tools on the two ends of a simulated cable.
 
-usage: e2e.py <dir with easyserver_test, easyclient_test, easytun_test> shell|tunnel|l3
+usage: e2e.py <dir with easyserver_test, easyclient_test, easytun_test> shell|connect|tunnel|l3
 """
 import collections
 import fcntl
@@ -28,15 +28,21 @@ PROCS = []
 
 
 class Cable:
-    """Two FIFOs that keep their content when a program at either end goes away."""
+    """Two FIFOs that keep their content when a program at either end goes away.
+
+    What the real cable does with data while nobody reads at the other end is not
+    documented, so the tests also run with a cable that then loses the data
+    (unread = "drop") or does not take any ("block")."""
 
     FIFO = 32 * 1024
+    unread = "keep"
 
     def __init__(self):
         self.path = [os.path.join(TMP, n) for n in ("target", "workstation")]
         self.fifo = [collections.deque(), collections.deque()]  # [0]: written by target
         self.lock = threading.Lock()
         self.conn = [None, None]
+        self.blocked = [False, False]
         self.listen = []
         self.plug()
         threading.Thread(target=self.run, daemon=True).start()
@@ -78,8 +84,22 @@ class Cable:
             if not busy:
                 time.sleep(0.0005)
 
+    def mark(self, i, blocked):
+        """Tells device_fake.cpp that end i takes no data; a socket alone would
+        always buffer some."""
+        if blocked != self.blocked[i]:
+            self.blocked[i] = blocked
+            if blocked:
+                open(self.path[i] + ".blocked", "w").close()
+            else:
+                os.unlink(self.path[i] + ".blocked")
+
     def move(self, i):
         busy, src, f = False, self.conn[i], self.fifo[i]
+        self.mark(i, self.unread == "block" and self.conn[1 - i] is None)
+        if self.conn[1 - i] is None:
+            if self.unread == "drop":
+                f.clear()
         try:
             if src:
                 room = self.FIFO - sum(map(len, f))
@@ -136,13 +156,13 @@ def log_text():
 class Term:
     """EasyClient on a pseudo terminal."""
 
-    def __init__(self, cols, rows):
+    def __init__(self, cols, rows, *args):
         self.master, slave = pty.openpty()
         self.slave = slave
         self.size(cols, rows)
         self.before = termios.tcgetattr(slave)
         self.out = b""
-        self.proc = tool("easyclient", stdin=slave, stdout=slave)
+        self.proc = tool("easyclient", *args, stdin=slave, stdout=slave)
 
     def size(self, cols, rows):
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -266,6 +286,66 @@ def test_shell():
     srv.send_signal(signal.SIGTERM)
     assert srv.wait(10) == 0
     assert t.wait() == 0, "client must be told that the server stops"
+
+
+def test_connect():
+    """Getting a connection in the first place, and out of the client again."""
+    env = {**os.environ, "PS1": "$ "}
+
+    def quit_with(t, key, limit=3):
+        t0 = time.time()
+        for part in key:
+            t.send(part)
+            time.sleep(0.05)
+        assert t.wait() == 0
+        took = time.time() - t0
+        assert took < limit, f"quitting took {took:.1f} s\n{log_text()}"
+        assert termios.tcgetattr(t.slave) == t.before, "terminal not restored"
+
+    ctrl_f12 = [b"\x1b[24;5~"]
+    win32 = b"\x1b[17;29;0;1;8;1_\x1b[%d;%d;%d;%d;8;1_"
+    for CABLE.unread in ("keep", "drop", "block"):
+        # nobody there: quitting must work although the cable may be stuck
+        for key in ([b"\x1d"], ctrl_f12, [b"\x1b[24", b";5~"], [win32 % (221, 27, 29, 1)], [win32 % (123, 88, 0, 1)]):
+            quit_with(Term(100, 40), key)
+        # client first, then the server
+        t = Term(100, 40, "--verbose")
+        t.send(b"echo typed-$((40+2))\r")
+        time.sleep(7 if CABLE.unread != "keep" else 3)
+        srv = tool("easyserver", "--shell", "/bin/sh", env=env)
+        t.expect(rb"typed-42\r\n")
+        t.send(b"echo $PPID.$$.\r")
+        pid = t.expect(rb"(\d+\.\d+)\.\r\n").group(1)
+        time.sleep(2.5)  # copies of the Hello must not replace the session
+        t.send(b"echo $PPID.$$.\r")
+        assert t.expect(rb"(\d+\.\d+)\.\r\n").group(1) == pid
+        started = log_text().count("client connected")
+        t.send(b"exit 0\r")
+        assert t.wait() == 0
+        time.sleep(1.5)
+        assert log_text().count("client connected") == started, "a shell for a client that has left"
+        # server first
+        t = Term(100, 40)
+        t.expect(rb"^\$ ")
+        t.send(b"\x1b[24;2~\x1b[24~\x1b[93;27;93;1;9;1_echo in\r")  # not the quit keys
+        t.expect(rb"in\r\n")
+        quit_with(t, ctrl_f12)
+        srv.send_signal(signal.SIGTERM)
+        assert srv.wait(10) == 0
+        print("  ok with a cable that uses:", CABLE.unread)
+    CABLE.unread = "keep"
+    log = log_text()
+    assert "no answer yet, still trying" in log, log
+    assert "still trying, fake cable" in log, log
+    assert "[usb]" in log, log
+
+    # an older release and the wrong tool at the other end must not go unnoticed
+    t = Term(100, 40)
+    CABLE.inject(0, struct.pack("<IBBHIII", 0x55424C43, 1, 0, 1, 0, 8, 1) + b"x" * 8)
+    wait_for(lambda: "speaks protocol version 1, this one version 2" in log_text(), "version hint")
+    CABLE.inject(0, struct.pack("<IBBHIIII", 0x4E555443, 1, 0, 3, 0, 0, 0, 0))
+    wait_for(lambda: "the other end runs EasyTun" in log_text(), "tool hint")
+    quit_with(t, ctrl_f12)
 
 
 def serve(handler):
@@ -466,7 +546,7 @@ def test_l3():
 
 
 try:
-    rc = {"shell": test_shell, "tunnel": test_tunnel, "l3": test_l3}[WHAT]() or 0
+    rc = {"shell": test_shell, "connect": test_connect, "tunnel": test_tunnel, "l3": test_l3}[WHAT]() or 0
     print(f"{WHAT}: {'skipped' if rc == SKIP else 'ok'}")
 finally:
     for proc in PROCS:

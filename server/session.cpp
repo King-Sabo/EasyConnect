@@ -48,7 +48,14 @@ class Server
     {
         Type                 t;
         std::vector<uint8_t> pl;
-        return receive(&t, &pl) && t == Type::Hello && parse(pl, c);
+        std::wstring         why;
+        bool                 got = receive(&t, &pl);
+        if (ch_.newStranger(&why)) {
+            cfg_.log(L"[server] " + why);
+        }
+        // A client repeats its Hello until it is answered. The copies must not
+        // start another shell when the session is already over.
+        return got && t == Type::Hello && parse(pl, c) && (c->session == 0 || c->session != served_);
     }
 
     static bool parse(const std::vector<uint8_t> &pl, Client *c)
@@ -79,6 +86,7 @@ class Server
             cfg_.log(L"[server] tx: " + e);
             return;
         }
+        served_ = c.session;
         auto sh = cfg_.newShell();
         if (!sh->start(cfg_.cols, cfg_.rows, &e)) {
             cfg_.log(L"[server] cannot start the shell: " + e);
@@ -119,6 +127,9 @@ class Server
             } else if (t == Type::Bye) {
                 clientHere = false;
             } else if (t == Type::Hello && parse(pl, &nextClient_)) {
+                if (c.session != 0 && nextClient_.session == c.session) {
+                    continue; // sent before our answer arrived
+                }
                 cfg_.log(L"[server] a new client has taken over");
                 next_      = true; // the old one vanished without a Bye
                 clientHere = false;
@@ -147,6 +158,7 @@ class Server
     FrameChannel             ch_;
     bool                     cableOk_ = true;
     bool                     next_    = false;
+    uint32_t                 served_  = 0; // session id of the latest client
     Client                   nextClient_;
 };
 } // namespace

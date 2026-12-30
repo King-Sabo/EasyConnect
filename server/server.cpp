@@ -9,6 +9,7 @@
 #include "frame.h"
 #include "driver.h"
 #include "session.h"
+#include "trace.h"
 #include "version.h"
 #include <string>
 #include <vector>
@@ -235,11 +236,13 @@ int wmain(int argc, wchar_t **argv)
             rows = (SHORT)wcstoul(argv[++i], nullptr, 10);
         } else if (a == L"--list") {
             listOnly = true;
+        } else if (a == L"--verbose" || a == L"-v") {
+            trace::on = true;
         } else if (a == L"--help" || a == L"-h") {
             wprintf(L"EasyServer - gives each client on the USB cable a shell. Runs until stopped.\n\n"
                     L"Usage:\n"
                     L"  EasyServer [--shell cmd|powershell|<exe>] [--cols N] [--rows N]\n"
-                    L"             [--vid HHHH] [--pid HHHH] [--path <devpath>]\n"
+                    L"             [--vid HHHH] [--pid HHHH] [--path <devpath>] [--verbose]\n"
                     L"  EasyServer --list\n"
                     L"  EasyServer install [--mi N] | uninstall\n"
                     L"  EasyServer --version\n\n"
@@ -248,6 +251,7 @@ int wmain(int argc, wchar_t **argv)
                     L"  --cols/--rows        initial console size (default 120x30)\n"
                     L"  --vid/--pid/--path   select the device (default VID 067B, PID 27A7/27A1)\n"
                     L"  --list               list WinUSB-bound cable interfaces\n"
+                    L"  --verbose            log the USB transfers to stderr (try: 2>log.txt)\n"
                     L"  install / uninstall  bind / unbind the WinUSB driver (self-signed, needs admin)\n");
             return 0;
         }

@@ -1,8 +1,10 @@
 // EasyClient for Linux - terminal end. Puts the local terminal into raw mode and
 // passes bytes both ways; the terminal emulator renders the remote VT stream.
-// Local escape: Ctrl-] quits.
+// Local escape: Ctrl-] or Ctrl+F12 quits.
 #include "device.h"
-#include "frame.h"
+#include "link.h"
+#include "quitkey.h"
+#include "trace.h"
 #include "version.h"
 #include <atomic>
 #include <cerrno>
@@ -15,12 +17,10 @@
 #include <string>
 #include <sys/ioctl.h>
 #include <termios.h>
-#include <thread>
 #include <unistd.h>
 #include <vector>
 
 static std::atomic<bool> g_run{true};
-static std::atomic<bool> g_exited{false}; // the server ended the session
 static termios           g_saved{};
 static bool              g_raw = false;
 
@@ -88,14 +88,16 @@ static void usage()
 {
     printf("EasyClient - terminal end of the EasyConnect shell, over the USB cable.\n\n"
            "Usage:\n"
-           "  easyclient [--vid HHHH] [--pid HHHH] [--path <bus-port>]\n"
+           "  easyclient [--vid HHHH] [--pid HHHH] [--path <bus-port>] [--verbose]\n"
            "  easyclient --list\n"
            "  easyclient --version\n\n"
            "Options:\n"
            "  --vid/--pid/--path   select the device (default VID 067B, PID 27A7/27A1;\n"
            "                       path as shown by --list, e.g. 3-1.2)\n"
-           "  --list               list cables\n\n"
-           "Keys: everything including Ctrl-C goes to the remote shell; Ctrl-] quits.\n");
+           "  --list               list cables\n"
+           "  --verbose            log the USB transfers to stderr (try: 2>log.txt)\n\n"
+           "Keys: everything including Ctrl-C goes to the remote shell; Ctrl-] or\n"
+           "Ctrl+F12 quits.\n");
 }
 
 int main(int argc, char **argv)
@@ -116,6 +118,8 @@ int main(int argc, char **argv)
             return 0;
         } else if (a == "--list") {
             listOnly = true;
+        } else if (a == "--verbose" || a == "-v") {
+            trace::on = true;
         } else if (a == "--path" && more) {
             path = argv[++i];
         } else if (a == "--vid" && more) {
@@ -142,7 +146,7 @@ int main(int argc, char **argv)
         logMsg("open failed: %s", wtoutf8(err).c_str());
         return 1;
     }
-    logMsg("[client] device open (%s), waiting for the server. Ctrl-] to quit.", wtoutf8(chosen).c_str());
+    logMsg("[client] device open (%s), waiting for the server. Ctrl-] or Ctrl+F12 to quit.", wtoutf8(chosen).c_str());
 
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa{};
@@ -152,72 +156,29 @@ int main(int argc, char **argv)
     }
     enterRaw();
 
-    FrameChannel   ch(dev);
-    const uint32_t session = proto::newSessionId();
-    auto           hello   = proto::makeHello(proto::PLATFORM_LINUX, proto::ROLE_CLIENT, session);
-    ch.send(proto::Type::Hello, hello.data(), (uint32_t)hello.size(), &err);
+    ClientConfig cfg;
+    cfg.platform = proto::PLATFORM_LINUX;
+    cfg.log      = [](const std::wstring &line) {
+        logMsg("%s", wtoutf8(line).c_str());
+    };
+    cfg.output = [](const uint8_t *p, size_t n) {
+        return writeAll(STDOUT_FILENO, p, n);
+    };
+    ClientLink link(dev, std::move(cfg));
+    link.start();
 
-    // cable -> local terminal
-    std::thread rx([&] {
-        bool connected = false;
-        while (g_run) {
-            proto::Type          t;
-            std::vector<uint8_t> pl;
-            std::wstring         e;
-            int                  r = ch.recv(&t, &pl, 500, &e);
-            if (r < 0) {
-                logMsg("[client] rx: %s", wtoutf8(e).c_str());
-                break;
-            }
-            if (r == 0) {
-                continue;
-            }
-            if (t == proto::Type::Hello) {
-                proto::HelloInfo hi{};
-                uint32_t         id = 0;
-                if (!connected && proto::parseHello(pl, &hi, &id) && (id == session || id == 0)) {
-                    connected = true;
-                    logMsg("[client] connected, server platform=%u", hi.platform);
-                }
-                continue;
-            }
-            if (!connected) {
-                continue; // left over from an earlier session
-            }
-            if (t == proto::Type::Data) {
-                if (!writeAll(STDOUT_FILENO, pl.data(), pl.size())) {
-                    break;
-                }
-            } else if (t == proto::Type::Ping) {
-                ch.sendEmpty(proto::Type::Pong, &e);
-            } else if (t == proto::Type::Exit) {
-                g_exited      = true;
-                uint32_t code = 0;
-                for (size_t i = 0; i < 4 && i < pl.size(); ++i) {
-                    code |= (uint32_t)pl[i] << (8 * i);
-                }
-                logMsg("\r\n[client] remote shell exited (%u)", code);
-                break;
-            }
-        }
-        g_run = false;
-    });
-
-    // local keys -> cable; window size changes -> Resize; Ctrl-] (0x1D) quits.
+    // local keys -> cable, until a quit key; also reports the window size
     std::vector<uint8_t> buf(16384);
+    QuitKey              quit;
+    bool                 eof     = false;
     unsigned short       lastCol = 0, lastRow = 0;
-    while (g_run) {
-        std::wstring e;
-        winsize      ws{};
+    while (g_run && link.running() && !quit.hit()) {
+        winsize ws{};
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col && ws.ws_row &&
             (ws.ws_col != lastCol || ws.ws_row != lastRow)) {
-            lastCol      = ws.ws_col;
-            lastRow      = ws.ws_row;
-            uint8_t p[4] = {(uint8_t)(lastCol & 0xFF),
-                            (uint8_t)(lastCol >> 8),
-                            (uint8_t)(lastRow & 0xFF),
-                            (uint8_t)(lastRow >> 8)};
-            ch.send(proto::Type::Resize, p, sizeof(p), &e);
+            lastCol = ws.ws_col;
+            lastRow = ws.ws_row;
+            link.resize(lastCol, lastRow);
         }
         pollfd p{STDIN_FILENO, POLLIN, 0};
         if (poll(&p, 1, 250) <= 0) {
@@ -228,24 +189,15 @@ int main(int argc, char **argv)
             continue;
         }
         if (n <= 0) {
+            eof = true;
             break;
         }
-        auto *esc  = (uint8_t *)memchr(buf.data(), 0x1D, (size_t)n);
-        auto  send = esc ? (uint32_t)(esc - buf.data()) : (uint32_t)n;
-        if (send && !ch.send(proto::Type::Data, buf.data(), send, &e)) {
-            logMsg("[client] tx: %s", wtoutf8(e).c_str());
-            break;
-        }
-        if (esc) {
-            break;
+        size_t send = quit.scan(buf.data(), (size_t)n);
+        if (send > 0) {
+            link.keys(buf.data(), send);
         }
     }
-
-    g_run = false;
-    if (!g_exited) { // nobody reads it any more: it would end the next session instead
-        ch.sendEmpty(proto::Type::Bye, &err);
-    }
-    rx.join();
+    link.stop(eof);
     restoreTerminal();
     return 0;
 }

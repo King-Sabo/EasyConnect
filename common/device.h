@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <winusb.h>
 #endif
+#include <atomic>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -40,12 +41,20 @@ class UsbDevice
     void close();
     bool valid() const;
 
-    // Writes all of data, or fails. Ends the transfer with a short packet.
-    bool write(const uint8_t *data, size_t len, std::wstring *err);
+    static constexpr uint32_t kWriteTimeoutMs = 15000;
+    // Writes all of data, or fails. Ends the transfer with a short packet. Blocks
+    // while the cable is full, i.e. while nobody reads at the other end.
+    bool write(const uint8_t *data, size_t len, std::wstring *err, uint32_t timeoutMs = kWriteTimeoutMs);
+    // From any thread: a blocked write() fails soon, and so do all later ones.
+    void cancelWrites()
+    {
+        noWrites_ = true;
+    }
     // >0 = bytes read, 0 = timeout, -1 = error.
     int read(uint8_t *buf, size_t cap, uint32_t timeoutMs, std::wstring *err);
 
   private:
+    std::atomic<bool> noWrites_{false};
 #ifdef _WIN32
     bool                    initPipes(std::wstring *err);
     HANDLE                  h_       = INVALID_HANDLE_VALUE;

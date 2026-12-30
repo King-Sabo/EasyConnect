@@ -103,10 +103,12 @@ sequenceDiagram
     participant C as EasyClient
     participant S as EasyServer
     Note over S: waits, sends nothing
-    C->>S: Hello (role=client, session=n)
-    C->>S: Resize (cols, rows)
+    loop every second until answered
+        C->>S: Hello (role=client, session=n)
+    end
     S->>C: Hello (role=server, session=n)
     Note over S: starts a shell
+    C->>S: Resize (cols, rows)
     loop interactive
         C->>S: Data (keys)
         S->>C: Data (output)
@@ -115,7 +117,7 @@ sequenceDiagram
     alt shell ends or server is stopped
         S->>C: Data (remaining output)
         S->>C: Exit (code)
-    else user presses Ctrl-]
+    else user quits
         C->>S: Bye
         Note over S: ends the shell
     end
@@ -123,8 +125,9 @@ sequenceDiagram
 ```
 
 - **The client opens the session.** The server sends nothing before it has received a `Hello`, and ignores everything else while it waits.
-- **The client ignores everything until the matching `Hello`**, that is one with its own session number (or 0, from a server without session numbers). Whatever comes earlier is left over from a previous session. The client may send keys and sizes right away, without waiting.
-- **A `Hello` during a session means that the old client is gone** and a new one has started. The server ends the old shell and starts a new session.
+- **The client ignores everything until the matching `Hello`**, that is one with its own session number (or 0, from a server without session numbers). Whatever comes earlier is left over from a previous session. The client may send keys and sizes right away, without waiting; EasyClient holds them back until the server has answered.
+- **The client repeats its `Hello`**, with the same session number, until it is answered: the cable may lose what is sent while nobody reads at the other end. The server ignores copies, during the session and after it. (Session number 0 marks an old client that sends one `Hello` only.)
+- **A `Hello` with another session number during a session means that the old client is gone** and a new one has started. The server ends the old shell and starts a new session.
 - **No `Bye` after `Exit`, and no `Exit` after `Bye`.** The peer is no longer reading, so the frame would only stay in the FIFO.
 
 ## 4. EasyTun (magic `CTUN`, version 3)
@@ -210,5 +213,6 @@ Anything that changes the meaning of existing bytes needs a new `version`. New f
 | 1 | 2 | first builds; the CRC used the non-standard polynomial `0xEDB88820` |
 | 2 | 3 | standard CRC-32 |
 | 2 | 3 | compatible addition: session number in the EasyShell `Hello`, server waits for the client's `Hello`; `Hello` resets EasyTun connections |
+| 2 | 3 | compatible addition (release 1.0.1): EasyClient repeats its `Hello` until it is answered, EasyServer ignores the copies |
 
 Builds with different versions ignore each other's frames, so both ends must be updated together.
