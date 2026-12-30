@@ -8,9 +8,9 @@
 #ifndef EASYCONNECT_VERSION_H_
 #define EASYCONNECT_VERSION_H_
 
-#define EC_VER_MAJOR 1
-#define EC_VER_MINOR 0
-#define EC_VER_PATCH 1
+#define EC_VER_MAJOR 0
+#define EC_VER_MINOR 9
+#define EC_VER_PATCH 0
 #define EC_VER_BUILD 0
 
 /* RC needs the comma form for FILEVERSION / PRODUCTVERSION. */

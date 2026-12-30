@@ -136,7 +136,7 @@ jobs:
           for target in windows-x64-Release windows-Win32-Release linux-x64 linux-x86; do
             dir="EasyConnect-$version-${target%-Release}"
             cp -r "artifacts/easyconnect-$target" "$dir"
-            cp README.md protocol.md "$dir"
+            cp LICENSE README.md protocol.md "$dir"
             case $target in
               windows-*) zip -qr "release/$dir.zip" "$dir" ;;
               linux-*)

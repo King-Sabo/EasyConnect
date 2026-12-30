@@ -257,6 +257,11 @@ The PL27A1 is a pass-through FIFO, so both tools treat the link as a raw byte st
 
 ---
 
+## License
+EasyConnect is released under the [MIT License](LICENSE).
+
+It uses two separate components, which are not part of this repository and keep their own licenses: libusb (LGPL-2.1 or later, from your distribution, on Linux) and `wintun.dll` (from wintun.net, only for `l3` on Windows).
+
 ## Trademarks
 EasyConnect is an independent, unofficial project. It is not affiliated with, endorsed by, or sponsored by any of the parties named below. Their product and company names appear only to identify the hardware and software EasyConnect interoperates with (nominative use).
 
