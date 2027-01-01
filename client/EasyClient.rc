@@ -4,4 +4,7 @@
 #define EC_FILENAME "EasyClient.exe"
 #define EC_DESC     "EasyConnect - remote console client over the PL27A1 USB cable"
 
+// Explorer shows the icon with the lowest ID.
+1 ICON "../common/EasyConnect.ico"
+
 #include "../common/versioninfo.rc.inc"

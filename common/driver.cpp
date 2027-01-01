@@ -212,8 +212,11 @@ bool writeInf(const std::wstring &dir, const std::wstring &hwid, std::wstring &i
                        L"CatalogFile=easyconnect.cat\r\n"
                        L"DriverVer=01/01/2026,1.0.0.0\r\n"
                        L"PnpLockdown=1\r\n\r\n"
-                       L"[Manufacturer]\r\n%P%=M,NTamd64\r\n\r\n"
+                       L"[Manufacturer]\r\n%P%=M,NTamd64,NTarm64\r\n\r\n"
                        L"[M.NTamd64]\r\n%DN%=Inst," +
+                       hwid +
+                       L"\r\n\r\n"
+                       L"[M.NTarm64]\r\n%DN%=Inst," +
                        hwid +
                        L"\r\n\r\n"
                        L"[Inst.NT]\r\nInclude=winusb.inf\r\nNeeds=WINUSB.NT\r\n\r\n"

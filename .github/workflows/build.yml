@@ -14,7 +14,9 @@ permissions:
 # side: "runs-on" picks the system. The badge is green when all jobs are.
 #
 # Runner images are pinned: windows-2022 is the one with Visual Studio 2022
-# (windows-latest has moved on to VS 2026).
+# (windows-latest has moved on to VS 2026). It also cross-compiles for ARM64. The
+# Linux ARM64 build uses the older Ubuntu 22.04 because a program needs at least
+# the glibc it was built with: one from 24.04 does not start on Raspberry Pi OS 12.
 
 jobs:
   msbuild:
@@ -23,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ x64, Win32 ]
+        platform: [ x64, Win32, ARM64 ]
         configuration: [ Debug, Release ]
     steps:
       - uses: actions/checkout@v5
@@ -39,6 +41,7 @@ jobs:
           /v:minimal
 
       - name: Check that the tools run
+        if: matrix.platform != 'ARM64' # see windows-arm64-run
         shell: pwsh
         run: |
           foreach ($t in 'EasyServer', 'EasyClient', 'EasyTun') {
@@ -54,13 +57,30 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  windows-arm64-run:
+    name: Windows ARM64 run
+    needs: msbuild
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: easyconnect-windows-ARM64-Release
+
+      - name: Check that the tools run
+        shell: pwsh
+        run: |
+          foreach ($t in 'EasyServer', 'EasyClient', 'EasyTun') {
+            & "./$t.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "$t failed with $LASTEXITCODE" }
+          }
+
   cmake-windows:
     name: Windows cmake ${{ matrix.arch }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        arch: [ x64, x86 ]
+        arch: [ x64, x86, arm64 ]
     steps:
       - uses: actions/checkout@v5
 
@@ -69,18 +89,24 @@ jobs:
       - run: cmake --build --preset ${{ matrix.arch }}-release --parallel
 
       - run: build/${{ matrix.arch }}/Release/EasyTun.exe --version
+        if: matrix.arch != 'arm64'
 
   linux:
     name: Linux ${{ matrix.arch }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
+            runner: ubuntu-24.04
             packages: libusb-1.0-0-dev
           - arch: x86
+            runner: ubuntu-24.04
             packages: g++-multilib libusb-1.0-0-dev:i386
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            packages: libusb-1.0-0-dev
     steps:
       - uses: actions/checkout@v5
 
@@ -112,7 +138,7 @@ jobs:
   # release. Unlike the artifacts, these do not expire.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ msbuild, cmake-windows, linux ]
+    needs: [ msbuild, windows-arm64-run, cmake-windows, linux ]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -133,7 +159,7 @@ jobs:
             exit 1
           fi
           mkdir release
-          for target in windows-x64-Release windows-Win32-Release linux-x64 linux-x86; do
+          for target in windows-{x64,Win32,ARM64}-Release linux-{x64,x86,arm64}; do
             dir="EasyConnect-$version-${target%-Release}"
             cp -r "artifacts/easyconnect-$target" "$dir"
             cp LICENSE README.md protocol.md "$dir"

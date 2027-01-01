@@ -4,4 +4,7 @@
 #define EC_FILENAME "EasyTun.exe"
 #define EC_DESC     "EasyConnect - TCP and layer-3 forwarder over the PL27A1 USB cable"
 
+// Explorer shows the icon with the lowest ID.
+1 ICON "../common/EasyConnect.ico"
+
 #include "../common/versioninfo.rc.inc"

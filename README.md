@@ -13,12 +13,12 @@ On Linux the programs are called `easyserver`, `easyclient` and `easytun`. The w
 
 ## Build
 ### Windows
-VS2022, open `EasyConnect.sln`, build `Debug` or `Release` for `x64` or `Win32` (32-bit). Toolset v143, static runtime (/MT, /MTd). Outputs land in `<platform>\<cfg>\` (e.g. `x64\Release\`, `Win32\Release\`): `EasyServer.exe`, `EasyClient.exe`, `EasyTun.exe`.
+VS2022, open `EasyConnect.sln`, build `Debug` or `Release` for `x64`, `Win32` (32-bit) or `ARM64`. ARM64 needs the Visual Studio component "MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools". Toolset v143, static runtime (/MT, /MTd). Outputs land in `<platform>\<cfg>\` (e.g. `x64\Release\`, `ARM64\Release\`): `EasyServer.exe`, `EasyClient.exe`, `EasyTun.exe`.
 
 Or build with CMake (same toolset and static runtime), outputs under `build\<arch>\<cfg>\`:
 ```
-cmake --preset vs2022-x64          # or vs2022-x86
-cmake --build --preset x64-release # or x86-release, x64-debug, x86-debug
+cmake --preset vs2022-x64          # or vs2022-x86, vs2022-arm64
+cmake --build --preset x64-release # or x86-release, arm64-release; x64-debug, ...
 ```
 
 ### Linux
@@ -29,10 +29,10 @@ cmake --build --preset linux-x64 --parallel
 ctest --preset linux-x64           # needs Python 3, no cable; as root it also tests l3
 sudo cmake --install build/linux-x64
 ```
-For a 32-bit build use the preset `linux-x86`. It needs a multilib compiler and 32-bit libusb; `cmake/linux-x86.cmake` lists the packages. At run time the programs need only glibc and libusb, since libstdc++ is linked statically (`-DEASYCONNECT_STATIC_RUNTIME=OFF` turns that off).
+On a 64-bit ARM machine such as a Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS, use the preset `linux-arm64` instead. For a 32-bit x86 build use the preset `linux-x86`. It needs a multilib compiler and 32-bit libusb; `cmake/linux-x86.cmake` lists the packages. At run time the programs need only glibc and libusb, since libstdc++ is linked statically (`-DEASYCONNECT_STATIC_RUNTIME=OFF` turns that off).
 
 ### CI
-`.github/workflows/build.yml` runs on each push / PR: the solution for every platform × configuration, CMake for Windows x64/x86, and CMake plus tests for Linux x64/x86. GitHub gives every job its own machine, so Windows and Linux builds run side by side in one workflow.
+`.github/workflows/build.yml` runs on each push / PR: the solution for every platform × configuration, CMake for Windows x64/x86/ARM64, and CMake plus tests for Linux x64/x86/ARM64. GitHub gives every job its own machine, so Windows and Linux builds run side by side in one workflow.
 
 To publish a release, set the version in `common/version.h`, commit, and push a matching tag. CI then builds everything and attaches the binaries to a GitHub release:
 ```
@@ -222,7 +222,7 @@ Notes:
 ### Full tunnel (layer 3) — all traffic to an IP
 The `-L` forwarder only carries the TCP ports you map. When you need *everything* for a destination — any port, any protocol (ICMP, UDP, …), no per-service `--allow` — use `l3` mode, a point-to-point layer-3 tunnel over the cable. Each end brings up a virtual adapter ([Wintun](https://www.wintun.net/), WireGuard's signed userland TUN, on Windows; `/dev/net/tun` on Linux) and raw IP packets ride the same CRC-framed transport. A dropped/corrupt packet is simply discarded; TCP above it retransmits, so there is no stream corruption.
 
-For Linux see [Layer-3 tunnel](#layer-3-tunnel). On Windows it requires `wintun.dll` next to `EasyTun.exe` (download the official signed build from wintun.net; use the DLL matching the build — `bin\amd64` for x64, `bin\x86` for the 32-bit build) and admin rights (creating the adapter installs its driver).
+For Linux see [Layer-3 tunnel](#layer-3-tunnel). On Windows it requires `wintun.dll` next to `EasyTun.exe` (download the official signed build from wintun.net; use the DLL matching the build — `bin\amd64` for x64, `bin\x86` for the 32-bit build, `bin\arm64` for ARM64) and admin rights (creating the adapter installs its driver).
 
 ```
 EasyTun l3 server        # target system, gets 10.77.0.2

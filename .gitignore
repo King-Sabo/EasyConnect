@@ -4,6 +4,7 @@
 # MSBuild per-platform output (OutDir = $(SolutionDir)$(Platform)\$(Configuration)\)
 /x64/
 /Win32/
+/ARM64/
 
 # Visual Studio / MSBuild scratch
 .vs/
